@@ -3,12 +3,15 @@ package dev.khukhuna.untoldthings.controller;
 import dev.khukhuna.untoldthings.dto.*;
 import dev.khukhuna.untoldthings.entity.UntoldMessage;
 import dev.khukhuna.untoldthings.repository.MessageRepository;
+import dev.khukhuna.untoldthings.utils.RecipientRules;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Collections;
 import java.util.List;
@@ -26,7 +29,9 @@ public class MessageController {
             @RequestParam(defaultValue = "") String query
     ) {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id"));
-        Page<UntoldMessage> responsePage = messageRepository.getUntoldMessageByMessageStatus(UntoldMessage.MessageStatus.APPROVED, query, pageable);
+        String normalizedQuery = RecipientRules.normalizeSearchQuery(query);
+        String escapedPattern = "%" + RecipientRules.escapeLikeLiteral(normalizedQuery) + "%";
+        Page<UntoldMessage> responsePage = messageRepository.getUntoldMessageByMessageStatus(UntoldMessage.MessageStatus.APPROVED, escapedPattern, pageable);
 
         GetMessagesResponse messages = new GetMessagesResponse();
         messages.setMessages(responsePage.getContent());
@@ -42,11 +47,25 @@ public class MessageController {
 
     @PostMapping("/v1/messages")
     public AddMessageResponse addMessage(@RequestBody PostMessageRequest message) {
+        if (message == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
+        }
+
+        String normalizedRecipient = RecipientRules.normalizeRecipient(message.getTo());
+        try {
+            RecipientRules.validateForNewMessage(normalizedRecipient);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        }
+
+        if (message.getMessage() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Message is required");
+        }
         if (message.getMessage().length() > 230) {
-            throw new IllegalStateException("Message is too long");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Message is too long");
         }
         UntoldMessage newMessage = new UntoldMessage();
-        newMessage.setMessageTo(message.getTo());
+        newMessage.setMessageTo(normalizedRecipient);
         newMessage.setMessage(message.getMessage());
         newMessage.setTimestamp(System.currentTimeMillis());
         newMessage.setLikes(0);
@@ -87,7 +106,11 @@ public class MessageController {
 
     @PostMapping("/v1/messages/filtered")
     public GetMessagesResponse getFilteredUntoldMessage(@RequestBody GetFilteredMessageRequest message) {
-        List <UntoldMessage> response = messageRepository.getFilteredUntoldMessage(UntoldMessage.MessageStatus.APPROVED, message.getQuery());
+        if (message == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required");
+        }
+        String normalizedQuery = RecipientRules.normalizeSearchQuery(message.getQuery());
+        List <UntoldMessage> response = messageRepository.getFilteredUntoldMessage(UntoldMessage.MessageStatus.APPROVED, normalizedQuery);
         Collections.reverse(response);
 
         GetMessagesResponse messages = new GetMessagesResponse();
@@ -95,4 +118,3 @@ public class MessageController {
         return messages;
     }
 }
-

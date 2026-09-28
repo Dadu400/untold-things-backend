@@ -5,15 +5,31 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 
 public interface MessageRepository extends JpaRepository<UntoldMessage, Long> {
 
-    @Query("SELECT m FROM UntoldMessage m WHERE m.messageStatus = ?1 AND m.messageTo like %?2%")
-    Page<UntoldMessage> getUntoldMessageByMessageStatus(UntoldMessage.MessageStatus messageStatus, String query, Pageable pageable);
+    @Query("""
+            SELECT m FROM UntoldMessage m
+            WHERE m.messageStatus = :messageStatus
+            AND lower(replace(m.messageTo, '’', '''')) LIKE :pattern ESCAPE '!'
+            """)
+    Page<UntoldMessage> getUntoldMessageByMessageStatus(
+            @Param("messageStatus") UntoldMessage.MessageStatus messageStatus,
+            @Param("pattern") String pattern,
+            Pageable pageable
+    );
 
-    @Query("SELECT m FROM UntoldMessage m WHERE m.messageStatus = ?1 AND lower(m.messageTo) = lower(?2)")
-    List<UntoldMessage> getFilteredUntoldMessage(UntoldMessage.MessageStatus messageStatus, String messageTo);
+    @Query("""
+            SELECT m FROM UntoldMessage m
+            WHERE m.messageStatus = :messageStatus
+            AND lower(replace(m.messageTo, '’', '''')) = :messageTo
+            """)
+    List<UntoldMessage> getFilteredUntoldMessage(
+            @Param("messageStatus") UntoldMessage.MessageStatus messageStatus,
+            @Param("messageTo") String messageTo
+    );
 
 }
