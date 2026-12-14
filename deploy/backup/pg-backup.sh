@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Daily Postgres backup: dump -> verify -> encrypt (age) -> upload offsite -> ping healthchecks.io.
+# Daily Postgres backup: dump -> verify -> encrypt (age) -> keep locally
+#   -> upload offsite (optional, BACKUP_RCLONE_REMOTE) -> ping healthchecks.io (optional).
 # Runs from systemd (racvergitxari-backup.timer) as root on the VPS.
 #
 # Encryption uses age with a PUBLIC key (BACKUP_AGE_RECIPIENT). The matching private key is
@@ -19,8 +20,11 @@ if [[ ! "${BACKUP_AGE_RECIPIENT:-}" =~ ^age1[0-9a-z]{58}$ ]]; then
 fi
 
 local_dir="${BACKUP_LOCAL_DIR:-/var/backups/racvergitxari}"
+keep="${BACKUP_KEEP:-14}"
 mkdir -p "$local_dir"
 chmod 700 "$local_dir"
+# Optional: let one group (e.g. your admin user's) read the *encrypted* files, to copy them off the server.
+if [[ -n "${BACKUP_READ_GROUP:-}" ]]; then chgrp "$BACKUP_READ_GROUP" "$local_dir" && chmod 750 "$local_dir"; fi
 umask 077
 file="$local_dir/untold_things-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
 plain=$(mktemp "$local_dir/.plain.XXXXXX")
@@ -34,11 +38,16 @@ docker compose exec -T db pg_restore --list < "$plain" | grep -q "TABLE DATA pub
 age -r "$BACKUP_AGE_RECIPIENT" -o "$file.part" "$plain"
 head -c 21 "$file.part" | grep -q "age-encryption.org/v1"
 mv "$file.part" "$file"
+if [[ -n "${BACKUP_READ_GROUP:-}" ]]; then chgrp "$BACKUP_READ_GROUP" "$file" && chmod 640 "$file"; fi
 
-rclone copy --no-traverse "$file" "$BACKUP_RCLONE_REMOTE"
+if [[ -n "${BACKUP_RCLONE_REMOTE:-}" ]]; then
+  rclone copy --no-traverse "$file" "$BACKUP_RCLONE_REMOTE"
+else
+  echo "offsite upload skipped: BACKUP_RCLONE_REMOTE is empty (copy backups off the server yourself)"
+fi
 
-# Keep 7 local copies; offsite retention is the bucket's lifecycle rule (30 days).
-ls -1t "$local_dir"/*.dump.age | tail -n +8 | xargs -r rm -f
+# Keep the newest $keep local copies; offsite retention is the bucket's lifecycle rule.
+ls -1t "$local_dir"/*.dump.age | tail -n +$((keep + 1)) | xargs -r rm -f
 
 echo "backup ok: $file ($(du -h "$file" | cut -f1), encrypted)"
 hc ""

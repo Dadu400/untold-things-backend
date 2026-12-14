@@ -14,7 +14,8 @@ release="$root/releases/${args[1]}"
 
 rm -rf "$release.part"
 mkdir -p "$release.part"
-tar -xz -C "$release.part" --no-same-owner
+# --warning=no-unknown-keyword: archives made on macOS carry Apple xattr headers GNU tar does not know.
+tar -xz -C "$release.part" --no-same-owner --warning=no-unknown-keyword
 [[ -f "$release.part/index.html" ]] || { echo "no index.html in upload" >&2; rm -rf "$release.part"; exit 1; }
 rm -rf "$release"
 mv "$release.part" "$release"
@@ -24,5 +25,6 @@ mv -T "$root/current.tmp" "$root/current"
 
 # Keep the live release plus the 4 newest others (for quick manual rollback).
 # The live one is excluded explicitly: releases made in the same second sort unpredictably.
-ls -1dt "$root"/releases/*/ | grep -vxF "$release/" | tail -n +5 | xargs -r rm -rf
+# `|| true`: grep exits 1 when the live release is the only one, which pipefail would turn into a failed deploy.
+ls -1dt "$root"/releases/*/ | { grep -vxF "$release/" || true; } | tail -n +5 | xargs -r rm -rf
 echo "frontend now at ${args[1]}"

@@ -7,7 +7,7 @@ Internet ─ ufw on the host (22, 80, 443) + fail2ban
               └─ docker compose (/opt/racvergitxari)
                  ├─ backend   ghcr.io/dadu400/untold-things-backend:<git sha>   127.0.0.1:8080
                  └─ db        postgres:17-alpine, volume pgdata                  127.0.0.1:5432
-Backups: daily pg_dump → encrypted with age → Backblaze B2 (30-day lifecycle, inside B2's free 10 GB)
+Backups: daily pg_dump → encrypted with age → kept 14 days on the server + copied to your Mac (B2 offsite optional)
 ```
 
 | File | Goes to |
@@ -181,56 +181,73 @@ temporary name (e.g. `new.racvergitxari.ge`) or `curl --resolve`.
 
 ## 2. Backups
 
-Backups are encrypted on the server with [age](https://age-encryption.org) **before** upload.
-The server only has the public key; without the private key nobody can read them, including
-someone who gets the server or the bucket. **Lose the private key and the backups are useless**, so:
+A daily `pg_dump` is checked, encrypted with [age](https://age-encryption.org) and kept on the server
+(newest 14, `/var/backups/racvergitxari`, readable by `ops` because the files are encrypted).
+The server only has the **public** key; without the private key nobody can read the backups.
+**Lose the private key and the backups are useless.**
 
-1. On your laptop (`brew install age`): `age-keygen -o racvergitxari-backup.key`.
-   It prints `Public key: age1...`. Put that in `BACKUP_AGE_RECIPIENT` in the server's `.env`.
-   Store the key file in your password manager **and** a second offline place. Never copy it to the
-   server except into `/dev/shm` for a restore (below).
-2. Backblaze B2: create a **private** bucket `racvergitxari-db-backups` and add a lifecycle rule:
-   keep only the last 30 days. (Also turn on B2's default encryption; it costs nothing.)
-3. Create an application key limited to that bucket with **read and write but no delete**
-   (`listFiles, readFiles, writeFiles`), so a compromised server cannot wipe the backups.
-4. `sudo rclone config` (root's config), remote name `b2`, with that key.
-5. healthchecks.io: create a daily check (grace 2h), put its ping URL in `BACKUP_HEALTHCHECK_URL`.
-6. Enable the timer, run it once by hand, and prove you can restore:
+1. On your laptop (`brew install age`): `age-keygen -pq=false -o ~/racvergitxari-backup.key`.
+   `-pq=false` matters: age 1.4+ otherwise makes a post-quantum key (`age1pq1...`) that Ubuntu 24.04's
+   age 1.1 cannot encrypt to. Put the printed `age1...` (62 characters) in `BACKUP_AGE_RECIPIENT`.
+   Keep the key file in your password manager **and** one other offline place. Never put it on the server.
+2. Enable the timer (03:00 Tbilisi) and take one by hand:
    ```bash
    systemctl daemon-reload && systemctl enable --now racvergitxari-backup.timer
-   systemctl start racvergitxari-backup.service && journalctl -u racvergitxari-backup -n 20
-   install -m 600 /dev/stdin /dev/shm/backup.key        # paste the private key, Ctrl-D
-   AGE_IDENTITY_FILE=/dev/shm/backup.key /opt/racvergitxari/backup/restore-test.sh
-   shred -u /dev/shm/backup.key
+   systemctl start racvergitxari-backup.service && journalctl -u racvergitxari-backup -n 5
    ```
-Run the restore test monthly. Also add an UptimeRobot check on `https://racvergitxari.ge/v1/products`.
+3. Copy them to your Mac and prove they restore. Run from the backend repo; Docker must be running.
+   The key never leaves the Mac:
+   ```bash
+   deploy/backup/pull-backups.sh ops@<vps-ip>                     # → ~/Backups/racvergitxari, never deletes
+   AGE_IDENTITY_FILE=~/racvergitxari-backup.key APP_DIR=/nonexistent \
+     deploy/backup/restore-test.sh ~/Backups/racvergitxari/<newest>.dump.age
+   ```
+   Do this at least weekly (the server keeps 14 days) and run the restore monthly.
+
+**Optional, later** (nothing depends on these; empty values skip them):
+- Offsite copy: a private Backblaze B2 bucket with a 30-day lifecycle rule and an application key
+  limited to it with `listFiles, readFiles, writeFiles` (no delete). `sudo rclone config` with remote
+  name `b2`, then `BACKUP_RCLONE_REMOTE=b2:racvergitxari-db-backups/daily`.
+- Alerts: a healthchecks.io daily check (grace 2h) in `BACKUP_HEALTHCHECK_URL`.
 
 ## 3. Data migration (see `scripts/migrate_mssql_to_pg.py`)
 
-Both databases are reached through SSH tunnels from your laptop:
+Both databases are reached through SSH tunnels from your laptop. Use the login the production backend
+uses (`DB_USERNAME` in the EC2 backend's environment); `inspect` and `copy` only read from it.
+`scripts/inspect_rds.sql` is the same check as read-only SQL for DBeaver.
 
 ```bash
-ssh -N -L 1433:<rds-endpoint>:1433 <ec2-user>@<ec2-host>     # RDS via EC2
-ssh -N -L 5432:127.0.0.1:5432 ops@<vps-ip>                   # VPS Postgres (loopback only)
+ssh -N -L 14330:<rds-endpoint>:1433 <ec2-user>@<ec2-host>    # RDS via EC2
+ssh -N -L 15432:127.0.0.1:5432 ops@<vps-ip>                  # VPS Postgres (loopback only)
 python3 -m venv ~/.venvs/migrate && ~/.venvs/migrate/bin/pip install pymssql 'psycopg[binary]'
-export MSSQL_URL='mssql://<rds-user>@127.0.0.1:1433/<db-name>'        # no password: it is prompted for
-export PG_URL='postgresql://untold@127.0.0.1:5432/untold_things'
+export MSSQL_URL='mssql://<db-user>@127.0.0.1:14330/untold_things'   # passwords are prompted for
+export PG_URL='postgresql://untold@127.0.0.1:15432/untold_things'    # sudo grep ^POSTGRES_PASSWORD= /opt/racvergitxari/.env
 ~/.venvs/migrate/bin/python scripts/migrate_mssql_to_pg.py inspect
+~/.venvs/migrate/bin/python scripts/migrate_mssql_to_pg.py copy --replace
 ```
-Use your own admin key for the tunnel; the CI keys can only run their deploy scripts.
 
-**Rehearsal** (production untouched; `copy` only reads the source): `copy --replace`, check the
-table it prints, click through the site via `curl --resolve` or the temp hostname.
+**Rehearsal** (production untouched). Before DNS moves, the whole site is reachable only through a tunnel:
+`nginx/rehearsal-local.conf` listens on the server's `127.0.0.1:8088`, and `http://localhost:8082` is
+added to `CORS_ALLOWED_ORIGINS` (then `docker compose up -d backend`).
+```bash
+ssh -N -L 8082:127.0.0.1:8088 ops@<vps-ip>     # then open http://localhost:8082
+```
+The frontend for this is built with an empty `REACT_APP_API_URL`, so it calls `/v1/...` on whatever host
+serves it; the same build works on the real domain.
 
 **Cutover** (~10–15 min without writes, at a quiet hour):
 1. AWS console: take a manual RDS snapshot. Contabo panel: take a VPS snapshot if your plan includes free ones.
 2. Stop the backend on EC2. From here on nothing can write to RDS.
-3. `copy --replace`. Every line must say `OK`; on any `MISMATCH` nothing is committed.
-4. `curl --resolve racvergitxari.ge:443:<vps-ip> https://racvergitxari.ge/v1/messages` works.
-5. Point DNS (`racvergitxari.ge`, `www`) at the VPS, issue the certificate (section 1), deploy the frontend.
-6. Submit a real message and see it in Postgres; next morning, check the first offsite backup.
+3. `copy --replace`. Every line must say `OK`; on any `MISMATCH` nothing is committed. Message counts
+   and max id must match RDS's final state.
+4. Check through the rehearsal tunnel: list, one post, a like, a submit.
+5. Take a backup (section 2, step 2) and copy it to the Mac.
+6. Remove the rehearsal pieces: `rm /etc/nginx/sites-enabled/rehearsal-local.conf`, drop
+   `http://localhost:8082` from `CORS_ALLOWED_ORIGINS`, `docker compose up -d backend`.
+7. Point DNS (`racvergitxari.ge`, `www`) at the VPS, issue the certificate (section 1, TLS).
+8. Submit a real message and see it in Postgres; next morning, check the nightly backup and copy it to the Mac.
 
-**Rollback** until step 6 is confirmed: start the EC2 backend again and revert DNS. RDS was never written to.
+**Rollback** until step 8 is confirmed: start the EC2 backend again and revert DNS. RDS was never written to.
 
 ## 4. Everyday
 
