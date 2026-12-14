@@ -1,5 +1,7 @@
 package dev.khukhuna.untoldthings.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -19,6 +21,10 @@ public class UntoldMessage {
     private Integer likes;
     private Integer shares;
     private MessageStatus messageStatus;
+    /** SHA-256 of the author's private link token. Never serialized: see AuthorTokens. */
+    @JsonIgnore
+    @Column(name = "author_token_hash", length = 64)
+    private String authorTokenHash;
 
     public enum MessageStatus {
         PENDING,
@@ -96,8 +102,11 @@ public class UntoldMessage {
         this.messageStatus = messageStatus;
     }
 
+    public String getAuthorTokenHash() {
+        return this.authorTokenHash;
+    }
+
+    public void setAuthorTokenHash(String authorTokenHash) {
+        this.authorTokenHash = authorTokenHash;
+    }
 }
-
-
-
-

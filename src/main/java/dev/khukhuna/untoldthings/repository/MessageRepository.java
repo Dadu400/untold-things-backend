@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface MessageRepository extends JpaRepository<UntoldMessage, Long> {
 
@@ -32,4 +33,5 @@ public interface MessageRepository extends JpaRepository<UntoldMessage, Long> {
             @Param("messageTo") String messageTo
     );
 
+    Optional<UntoldMessage> findByIdAndMessageStatus(Long id, UntoldMessage.MessageStatus messageStatus);
 }
