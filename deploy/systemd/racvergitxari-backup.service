@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily Postgres backup for racvergitxari.ge
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/racvergitxari/backup/pg-backup.sh

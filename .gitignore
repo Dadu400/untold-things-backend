@@ -43,3 +43,13 @@ secrets.yml
 node_modules
 .idea
 .mvn
+# Python
+__pycache__/
+*.pyc
+
+# Never commit server env files, keys, or data exports
+.env
+*.key
+*.dump
+*.dump.age
+*.csv

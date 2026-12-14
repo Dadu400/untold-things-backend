@@ -18,7 +18,7 @@ public class Order {
     private String city;
 
     @Convert(converter = BoughtProductsConverter.class)
-    @Column(columnDefinition = "NVARCHAR(MAX)")
+    @Column(columnDefinition = "TEXT")
     private List<BoughtProduct> boughtProducts;
 
     public Long getId() {

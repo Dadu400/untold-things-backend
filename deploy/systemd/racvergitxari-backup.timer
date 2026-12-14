@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the racvergitxari.ge backup daily at 03:00 Tbilisi time
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Asia/Tbilisi
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
