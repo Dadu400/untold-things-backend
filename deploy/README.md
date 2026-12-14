@@ -114,7 +114,7 @@ echo '/swapfile none swap sw 0 0' >> /etc/fstab
 
 adduser --disabled-password --gecos "" deploy
 usermod -aG docker deploy
-install -d -o deploy -g deploy /opt/racvergitxari /var/www/racvergitxari/releases
+install -d -o deploy -g deploy /opt/racvergitxari /var/www/racvergitxari /var/www/racvergitxari/releases
 install -d /var/www/certbot
 ```
 `deploy` has no password and no sudo; it is only for the CI keys below.
@@ -122,15 +122,29 @@ install -d /var/www/certbot
 **Step 8: check from the outside (laptop).** Only 22, 80 and 443 may answer:
 
 ```bash
-nc -zv -w3 <vps-ip> 22 80 443 5432 8080     # 22/80/443 succeed, 5432 and 8080 time out
+nc -zv -w3 <vps-ip> 22 80 443 5432 8080     # macOS: nc -zv -G 3 ...
 ```
+22 and 80 succeed; 443 is *refused* until TLS is set up (open in ufw, nothing listening yet);
+5432 and 8080 *time out* (blocked by ufw).
 
-Copy the files from the table above. Then, as `deploy`:
+**Step 9: copy the files.** From the backend repo on your laptop: `scp -r deploy ops@<vps-ip>:~/`. Then as root:
+
+```bash
+cd /home/ops/deploy
+install -o deploy -g deploy -m 644 docker-compose.yml .env.example /opt/racvergitxari/
+install -o deploy -g deploy -m 755 deploy.sh deploy-frontend.sh /opt/racvergitxari/
+install -d -m 755 /opt/racvergitxari/backup        # root-owned: the backup runs as root
+install -m 755 backup/pg-backup.sh backup/restore-test.sh /opt/racvergitxari/backup/
+install -m 644 systemd/racvergitxari-backup.service systemd/racvergitxari-backup.timer /etc/systemd/system/
+install -m 644 nginx/racvergitxari.conf nginx/bootstrap-http.conf /etc/nginx/sites-available/
+install -m 644 nginx/proxy-headers.conf /etc/nginx/conf.d/
+cd && rm -rf /home/ops/deploy
+```
+Don't enable any nginx site yet (section TLS below). Then, as `deploy` (`sudo -iu deploy`):
 
 ```bash
 cd /opt/racvergitxari
 cp .env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD (openssl rand -base64 33 | tr -d '/+=')
-chmod +x deploy.sh deploy-frontend.sh backup/*.sh
 ```
 
 ### CI keys
