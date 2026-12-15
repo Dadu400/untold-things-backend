@@ -94,28 +94,25 @@ Done on 2026-12-15: both branches merged into `main`; Amplify auto-build switche
 with rollback (section 4 of `README.md`); weekly Mac copies and a monthly restore test (launchd);
 `moderator` database login; unused AWS packages removed from the frontend.
 
-## AWS decommission plan
+## AWS decommission (done 2026-12-15)
 
-Inventory on 2026-12-15 (eu-central-1, read in the console). December 1–15: USD 48.84 before tax
-(57.63 with tax), about USD 115 a month with tax if nothing changes.
+Checked first: both automatic deploys live, a fresh encrypted backup restored on the Mac (9,497 letters),
+all DNS on the VPS, no AWS address in the code or the server config, both RDS snapshots Available.
 
-| Resource | Cost now | Needed? | Plan |
-|---|---|---|---|
-| RDS `racvergitxari-db` (SQL Server Express, db.t3.micro, 20 GB gp2), still running | ≈ USD 85/month (USD 32 of the 41 so far is T3 CPU credits: the idle instance keeps burning CPU) | no: the data is in Postgres and in nightly backups | delete **with a final snapshot** `racvergitxari-db-final`, without keeping automated backups |
-| RDS manual snapshot `before-vps-cutover-2026-12-14` (23:11, 588 MiB) | cents/month once the instance is gone | archive | keep 3–6 months, then delete (the final snapshot is the newer one) |
-| RDS automated snapshots (3, daily) | free while the instance exists | no | removed with the instance |
-| EC2 `racvergitxari-backend` (t3.micro, running, service stopped) + its EBS volume | ≈ USD 9/month + 0.30 | no | terminate (the volume goes with it) |
-| Elastic IP `63.188.71.103` (on the instance) | USD 3.65/month | no | release after terminating |
-| Elastic IP `18.196.19.116` (attached to nothing) | USD 3.65/month | no | release now |
-| Amplify app `untold-things-frontend` (auto-build off, still holds the `racvergitxari.ge` domain association) | ≈ USD 0.30/month (bandwidth from cached old visitors) | no | delete (removes its CloudFront distribution and domain association) |
-| CloudFormation `CDKToolkit` + S3 bucket `cdk-hnb659fds-assets-…` | ≈ 0 | no (Amplify Gen 2 bootstrap) | empty the bucket, delete the stack |
-| IAM access keys | 0 | check | deactivate any key that is no longer used (the Mac's `~/.aws` keys are already invalid) |
-| Cloudflare `_2409b195…` CNAME (old AWS certificate validation) | 0 | no | delete after Amplify is gone |
+| Resource | Result |
+|---|---|
+| Elastic IPs `18.196.19.116`, `63.188.71.103` | released |
+| RDS `racvergitxari-db` (SQL Server Express) | deleted; automated backups not retained |
+| EC2 `racvergitxari-backend` + its EBS volume | terminated |
+| Amplify app `untold-things-frontend` | deleted |
+| CloudFormation `CDKToolkit` + its (empty) S3 bucket | deleted |
+| RDS manual snapshots `racvergitxari-db-final` and `before-vps-cutover-2026-12-14` (588 MiB each) | **kept** |
+| AWS Budget `aws-leftover-1-usd` | created: email at 85% and 100% of USD 1, and when forecast to pass it |
 
-Order (each step only after approval): 1) release the idle Elastic IP; 2) delete RDS with a final snapshot;
-3) terminate EC2 and release its Elastic IP; 4) delete the Amplify app; 5) CDK stack and bucket; 6) IAM keys,
-the Cloudflare validation record, and an AWS Budget alert at USD 1 to catch anything forgotten. Expected after
-step 6: snapshot storage only, well under USD 1 a month.
+Cost before: about USD 115 a month with tax. After: snapshot storage only, estimated at USD 0.10-0.15 a month.
+December's bill still includes the usage up to this day.
 
-After step 3 the old AWS rollback path is gone for good. The VPS has its own: nightly backups, the Mac copies,
+Still open, no cost: unused IAM access keys; the Cloudflare `_2409b195…` CNAME (old AWS certificate validation).
+
+The old AWS rollback path is gone for good. The VPS has its own: nightly backups, the Mac copies,
 and image/release rollback.

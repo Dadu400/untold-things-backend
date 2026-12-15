@@ -169,6 +169,7 @@ In **each** GitHub repo → Settings → Secrets and variables → Actions:
 - Secrets: `DEPLOY_SSH_KEY` (that repo's **private** key file, whole content) and `DEPLOY_KNOWN_HOSTS`
   (`ssh-keyscan -t ed25519 <vps-ip>`; check its fingerprint against `ssh-keygen -lf` of your own known_hosts entry).
 - Variables: `DEPLOY_HOST` = server IP, `DEPLOY_ENABLED` = `true`. Deploys stay off until this is set.
+  These two go on the **Variables** tab: saved as Secrets, the run is green but the deploy job is skipped.
 
 The backend image is private in GHCR; the deploy job hands the server the workflow's short-lived token
 over stdin for that one pull, so no registry password is stored on the server.
@@ -258,6 +259,9 @@ Before restoring over a working database, consider restoring into a test contain
 
 ## 4. Deploys and rollback
 
+A backend deploy restarts the only container, so the API answers 502 for about 25 seconds; the frontend switches
+without a gap. Put `[skip ci]` in the commit message of docs-only changes to avoid a needless restart.
+
 A push to `main` deploys automatically (once `DEPLOY_ENABLED=true`, see CI keys):
 
 | Repo | CI does | Server checks | Automatic rollback |
@@ -335,5 +339,5 @@ to this VPS. The final copy was made with `scripts/migrate_mssql_to_pg.py copy -
 backend was stopped: 9,467 letters, max id 14,923, row checksums equal. `CUTOVER.md` is the plan and record.
 The rehearsal-only nginx site was removed after the cutover.
 
-AWS teardown (each step only with explicit approval): see the decommission plan in `CUTOVER.md`.
-Once RDS is deleted, `scripts/migrate_mssql_to_pg.py` and `scripts/inspect_rds.sql` are history only.
+AWS was shut down on 2026-12-15; what was deleted and kept is in `CUTOVER.md`.
+With RDS gone, `scripts/migrate_mssql_to_pg.py` and `scripts/inspect_rds.sql` are history only.
