@@ -7,7 +7,7 @@
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 here="$(cd "$(dirname "$0")" && pwd)"
-host="${BACKUP_HOST:-ops@158.220.109.174}"
+host="${BACKUP_HOST:?set BACKUP_HOST=ops@<vps-ip> (install-mac-backups.sh does this)}"
 dest="${BACKUP_DEST:-$HOME/Backups/racvergitxari}"
 key="${AGE_IDENTITY_FILE:-$HOME/racvergitxari-backup.key}"
 min_letters="${MIN_LETTERS:-9467}"   # letters at cutover; a restore with fewer is wrong

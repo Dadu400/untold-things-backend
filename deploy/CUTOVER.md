@@ -1,7 +1,9 @@
 # racvergitxari.ge: final cutover from AWS to the Contabo VPS
 
-Nothing here runs without explicit approval. AWS stays intact (only the EC2 backend is stopped)
-until the new server has run cleanly for 1–2 weeks; decommissioning is a separate decision.
+**Done on 2026-12-14 (23:16–about 00:00 Tbilisi).** This file is kept as the plan and record; day-to-day
+operation is in `README.md`. Outcome: 9,467 letters (max id 14,923) copied with matching row checksums,
+DNS moved to the VPS, Let's Encrypt for apex/`www`/`api`, 26/26 live checks and 13/13 moderation/log checks
+passed, final encrypted backup restored on the Mac. One snag: nginx 1.24 rejected `http2 on;` (fixed in `76f63e3`).
 
 ## What goes live
 
@@ -88,8 +90,32 @@ so the previous image still runs on the same database.
 
 ## After the cutover
 
-- Keep RDS, the RDS snapshot and the stopped EC2 instance for 1–2 weeks, then decide on
-  decommissioning (separate approval). Rotate the RDS password if RDS is kept longer.
-- Copy backups to the Mac at least weekly; run `restore-test.sh` monthly.
-- Merge `vps-migration` and `author-private-link` into `main` when you are ready, then enable the
-  deploy workflows (`DEPLOY_ENABLED=true`) if you want automatic deploys.
+Done on 2026-12-15: both branches merged into `main`; Amplify auto-build switched off; automatic deploys
+with rollback (section 4 of `README.md`); weekly Mac copies and a monthly restore test (launchd);
+`moderator` database login; unused AWS packages removed from the frontend.
+
+## AWS decommission plan
+
+Inventory on 2026-12-15 (eu-central-1, read in the console). December 1–15: USD 48.84 before tax
+(57.63 with tax), about USD 115 a month with tax if nothing changes.
+
+| Resource | Cost now | Needed? | Plan |
+|---|---|---|---|
+| RDS `racvergitxari-db` (SQL Server Express, db.t3.micro, 20 GB gp2), still running | ≈ USD 85/month (USD 32 of the 41 so far is T3 CPU credits: the idle instance keeps burning CPU) | no: the data is in Postgres and in nightly backups | delete **with a final snapshot** `racvergitxari-db-final`, without keeping automated backups |
+| RDS manual snapshot `before-vps-cutover-2026-12-14` (23:11, 588 MiB) | cents/month once the instance is gone | archive | keep 3–6 months, then delete (the final snapshot is the newer one) |
+| RDS automated snapshots (3, daily) | free while the instance exists | no | removed with the instance |
+| EC2 `racvergitxari-backend` (t3.micro, running, service stopped) + its EBS volume | ≈ USD 9/month + 0.30 | no | terminate (the volume goes with it) |
+| Elastic IP `63.188.71.103` (on the instance) | USD 3.65/month | no | release after terminating |
+| Elastic IP `18.196.19.116` (attached to nothing) | USD 3.65/month | no | release now |
+| Amplify app `untold-things-frontend` (auto-build off, still holds the `racvergitxari.ge` domain association) | ≈ USD 0.30/month (bandwidth from cached old visitors) | no | delete (removes its CloudFront distribution and domain association) |
+| CloudFormation `CDKToolkit` + S3 bucket `cdk-hnb659fds-assets-…` | ≈ 0 | no (Amplify Gen 2 bootstrap) | empty the bucket, delete the stack |
+| IAM access keys | 0 | check | deactivate any key that is no longer used (the Mac's `~/.aws` keys are already invalid) |
+| Cloudflare `_2409b195…` CNAME (old AWS certificate validation) | 0 | no | delete after Amplify is gone |
+
+Order (each step only after approval): 1) release the idle Elastic IP; 2) delete RDS with a final snapshot;
+3) terminate EC2 and release its Elastic IP; 4) delete the Amplify app; 5) CDK stack and bucket; 6) IAM keys,
+the Cloudflare validation record, and an AWS Budget alert at USD 1 to catch anything forgotten. Expected after
+step 6: snapshot storage only, well under USD 1 a month.
+
+After step 3 the old AWS rollback path is gone for good. The VPS has its own: nightly backups, the Mac copies,
+and image/release rollback.

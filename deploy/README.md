@@ -13,12 +13,17 @@ Backups: daily pg_dump → encrypted with age → kept 14 days on the server + c
 | File | Goes to |
 |---|---|
 | `docker-compose.yml`, `.env.example` → `.env` | `/opt/racvergitxari/` |
-| `deploy.sh`, `deploy-frontend.sh` | `/opt/racvergitxari/` |
+| `deploy.sh`, `deploy-frontend.sh` | `/opt/racvergitxari/` (owner `deploy`) |
+| `moderation-user.sh` | `/opt/racvergitxari/` (owner root: it runs with sudo) |
 | `backup/*.sh` | `/opt/racvergitxari/backup/` |
 | `systemd/*` | `/etc/systemd/system/` |
 | `nginx/racvergitxari.conf`, `nginx/bootstrap-http.conf` | `/etc/nginx/sites-available/` |
+| `nginx/racvergitxari-api.conf` | `/etc/nginx/snippets/` |
 | `nginx/proxy-headers.conf` | `/etc/nginx/conf.d/` |
-| `frontend/frontend.yml` | frontend repo, `.github/workflows/` |
+| `backup/mac-backup-job.sh`, `backup/install-mac-backups.sh` | run on your Mac (section 2) |
+
+Live since 2026-12-14 (moved from AWS; see section 7). Quick links: [deploy & rollback](#4-deploys-and-rollback),
+[moderation](#5-moderation), [backups](#2-backups), [restore](#3-restore).
 
 ## 1. Server (once)
 
@@ -133,11 +138,13 @@ nc -zv -w3 <vps-ip> 22 80 443 5432 8080     # macOS: nc -zv -G 3 ...
 cd /home/ops/deploy
 install -o deploy -g deploy -m 644 docker-compose.yml .env.example /opt/racvergitxari/
 install -o deploy -g deploy -m 755 deploy.sh deploy-frontend.sh /opt/racvergitxari/
+install -o root -g root -m 755 moderation-user.sh /opt/racvergitxari/
 install -d -m 755 /opt/racvergitxari/backup        # root-owned: the backup runs as root
 install -m 755 backup/pg-backup.sh backup/restore-test.sh /opt/racvergitxari/backup/
 install -m 644 systemd/racvergitxari-backup.service systemd/racvergitxari-backup.timer /etc/systemd/system/
 install -m 644 nginx/racvergitxari.conf nginx/bootstrap-http.conf /etc/nginx/sites-available/
 install -m 644 nginx/proxy-headers.conf /etc/nginx/conf.d/
+install -m 644 nginx/racvergitxari-api.conf /etc/nginx/snippets/
 cd && rm -rf /home/ops/deploy
 ```
 Don't enable any nginx site yet (section TLS below). Then, as `deploy` (`sudo -iu deploy`):
@@ -149,60 +156,72 @@ cp .env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD (openssl rand -
 
 ### CI keys
 
-Make two keys on your laptop (`ssh-keygen -t ed25519 -f ci-backend -N ""`, same for `ci-frontend`).
-Put them in `/home/deploy/.ssh/authorized_keys`. Each key can only run its own script:
+Two keys, made on the Mac and kept in `~/.ssh/racvergitxari-ci-backend` and `~/.ssh/racvergitxari-ci-frontend`
+(`ssh-keygen -t ed25519 -N "" -f ...`). Their public halves go in `/home/deploy/.ssh/authorized_keys`, each
+locked to its own script, so a leaked key can only deploy or roll back:
 
 ```
 command="/opt/racvergitxari/deploy.sh",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... ci-backend
 command="/opt/racvergitxari/deploy-frontend.sh",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... ci-frontend
 ```
 
-In **each** GitHub repo → Settings:
-- Environment `production` with secrets `DEPLOY_SSH_KEY` (that repo's private key) and
-  `DEPLOY_KNOWN_HOSTS` (output of `ssh-keyscan -t ed25519 <server-ip>`).
-- Variables `DEPLOY_HOST` = server IP, `DEPLOY_ENABLED` = `true` (deploys stay off until this is set).
+In **each** GitHub repo → Settings → Secrets and variables → Actions:
+- Secrets: `DEPLOY_SSH_KEY` (that repo's **private** key file, whole content) and `DEPLOY_KNOWN_HOSTS`
+  (`ssh-keyscan -t ed25519 <vps-ip>`; check its fingerprint against `ssh-keygen -lf` of your own known_hosts entry).
+- Variables: `DEPLOY_HOST` = server IP, `DEPLOY_ENABLED` = `true`. Deploys stay off until this is set.
 
-The first push to `main` publishes the image to GHCR; the deploy job then logs in to GHCR with
-the workflow's short-lived token, so no registry password is stored on the server.
+The backend image is private in GHCR; the deploy job hands the server the workflow's short-lived token
+over stdin for that one pull, so no registry password is stored on the server.
 
 ### TLS (on cutover day, after DNS points at the server)
 
 ```bash
 ln -s /etc/nginx/sites-available/bootstrap-http.conf /etc/nginx/sites-enabled/
 rm -f /etc/nginx/sites-enabled/default && nginx -t && systemctl reload nginx
-certbot certonly --webroot -w /var/www/certbot -d racvergitxari.ge -d www.racvergitxari.ge \
-  --deploy-hook "systemctl reload nginx" -m <your email> --agree-tos -n
+certbot certonly --webroot -w /var/www/certbot -d racvergitxari.ge -d www.racvergitxari.ge -d api.racvergitxari.ge \
+  --deploy-hook "systemctl reload nginx" --register-unsafely-without-email --agree-tos -n
 rm /etc/nginx/sites-enabled/bootstrap-http.conf
 ln -s /etc/nginx/sites-available/racvergitxari.conf /etc/nginx/sites-enabled/
 nginx -t && systemctl reload nginx
 ```
-Renewal is automatic (certbot's systemd timer). Before DNS moves, test everything with a
-temporary name (e.g. `new.racvergitxari.ge`) or `curl --resolve`.
+Renewal is automatic (certbot's systemd timer, twice a day; check with `certbot certificates`).
+`api.racvergitxari.ge` is the address the old AWS-era frontend called; it serves only `/v1/` so cached
+old pages keep working. DNS is at Cloudflare: all three names are A records to the VPS, **DNS only**
+(grey cloud), no AAAA. Ubuntu 24.04 has nginx 1.24: enable HTTP/2 with `listen 443 ssl http2`, not `http2 on;`.
 
 ## 2. Backups
 
-A daily `pg_dump` is checked, encrypted with [age](https://age-encryption.org) and kept on the server
-(newest 14, `/var/backups/racvergitxari`, readable by `ops` because the files are encrypted).
-The server only has the **public** key; without the private key nobody can read the backups.
+Every night at 03:00 Tbilisi a `pg_dump` is checked (`pg_restore --list`), encrypted with
+[age](https://age-encryption.org) and kept on the server for 14 days (`/var/backups/racvergitxari`,
+readable by `ops` because the files are encrypted). The server only has the **public** key.
+The private key lives only on the Mac (`~/racvergitxari-backup.key`) and in your password manager.
 **Lose the private key and the backups are useless.**
 
-1. On your laptop (`brew install age`): `age-keygen -pq=false -o ~/racvergitxari-backup.key`.
-   `-pq=false` matters: age 1.4+ otherwise makes a post-quantum key (`age1pq1...`) that Ubuntu 24.04's
-   age 1.1 cannot encrypt to. Put the printed `age1...` (62 characters) in `BACKUP_AGE_RECIPIENT`.
-   Keep the key file in your password manager **and** one other offline place. Never put it on the server.
-2. Enable the timer (03:00 Tbilisi) and take one by hand:
-   ```bash
-   systemctl daemon-reload && systemctl enable --now racvergitxari-backup.timer
-   systemctl start racvergitxari-backup.service && journalctl -u racvergitxari-backup -n 5
-   ```
-3. Copy them to your Mac and prove they restore. Run from the backend repo; Docker must be running.
-   The key never leaves the Mac:
-   ```bash
-   deploy/backup/pull-backups.sh ops@<vps-ip>                     # → ~/Backups/racvergitxari, never deletes
-   AGE_IDENTITY_FILE=~/racvergitxari-backup.key APP_DIR=/nonexistent \
-     deploy/backup/restore-test.sh ~/Backups/racvergitxari/<newest>.dump.age
-   ```
-   Do this at least weekly (the server keeps 14 days) and run the restore monthly.
+| When | What | Where |
+|---|---|---|
+| nightly 03:00 | dump + encrypt, delete copies older than 14 days | server, `racvergitxari-backup.timer` |
+| Sundays 12:00 | copy new backups to `~/Backups/racvergitxari` (never deletes); warns if the newest is > 2 days old | Mac, launchd `ge.racvergitxari.backup-pull` |
+| 1st of the month 12:30 | the same, then restores the newest copy into a throwaway Postgres container and checks the letter count | Mac, launchd `ge.racvergitxari.backup-restore` (starts Docker Desktop if needed) |
+
+Both Mac jobs show a macOS notification (look for **FAILED**) and log to `~/Library/Logs/racvergitxari-backup.log`.
+If the Mac was asleep at that time, the job runs when it wakes.
+
+```bash
+deploy/backup/install-mac-backups.sh ops@<vps-ip>  # install / update the Mac jobs (run from the backend repo)
+launchctl kickstart gui/$(id -u)/ge.racvergitxari.backup-pull      # run the weekly copy now
+launchctl kickstart gui/$(id -u)/ge.racvergitxari.backup-restore   # run the restore test now
+tail -30 ~/Library/Logs/racvergitxari-backup.log
+ssh ops@<vps-ip> 'systemctl list-timers racvergitxari-backup.timer; ls -lt /var/backups/racvergitxari | head -3'
+ssh -t ops@<vps-ip> 'sudo systemctl start racvergitxari-backup.service'   # an extra backup now (e.g. before a risky change)
+```
+
+Old copies on the Mac are never deleted automatically (~0.7 MB each); prune `~/Backups/racvergitxari` by hand
+once in a while, keeping at least the last few months.
+
+Setting up from scratch: `brew install age`, `age-keygen -pq=false -o ~/racvergitxari-backup.key`
+(`-pq=false`: Ubuntu 24.04's age 1.1 can't encrypt to the post-quantum keys age 1.4+ makes by default), put the
+printed `age1...` in `BACKUP_AGE_RECIPIENT` in `.env`, then
+`systemctl daemon-reload && systemctl enable --now racvergitxari-backup.timer`.
 
 **Optional, later** (nothing depends on these; empty values skip them):
 - Offsite copy: a private Backblaze B2 bucket with a 30-day lifecycle rule and an application key
@@ -210,52 +229,111 @@ The server only has the **public** key; without the private key nobody can read 
   name `b2`, then `BACKUP_RCLONE_REMOTE=b2:racvergitxari-db-backups/daily`.
 - Alerts: a healthchecks.io daily check (grace 2h) in `BACKUP_HEALTHCHECK_URL`.
 
-## 3. Data migration (see `scripts/migrate_mssql_to_pg.py`)
+## 3. Restore
 
-Both databases are reached through SSH tunnels from your laptop. Use the login the production backend
-uses (`DB_USERNAME` in the EC2 backend's environment); `inspect` and `copy` only read from it.
-`scripts/inspect_rds.sql` is the same check as read-only SQL for DBeaver.
-
+**Test** (any time, touches nothing live): the monthly job above, or by hand on the Mac with Docker running:
 ```bash
-ssh -N -L 14330:<rds-endpoint>:1433 <ec2-user>@<ec2-host>    # RDS via EC2
-ssh -N -L 15432:127.0.0.1:5432 ops@<vps-ip>                  # VPS Postgres (loopback only)
-python3 -m venv ~/.venvs/migrate && ~/.venvs/migrate/bin/pip install pymssql 'psycopg[binary]'
-export MSSQL_URL='mssql://<db-user>@127.0.0.1:14330/untold_things'   # passwords are prompted for
-export PG_URL='postgresql://untold@127.0.0.1:15432/untold_things'    # sudo grep ^POSTGRES_PASSWORD= /opt/racvergitxari/.env
-~/.venvs/migrate/bin/python scripts/migrate_mssql_to_pg.py inspect
-~/.venvs/migrate/bin/python scripts/migrate_mssql_to_pg.py copy --replace
+AGE_IDENTITY_FILE=~/racvergitxari-backup.key APP_DIR=/nonexistent \
+  deploy/backup/restore-test.sh ~/Backups/racvergitxari/<file>.dump.age
 ```
 
-**Rehearsal** (production untouched). Before DNS moves, the whole site is reachable only through a tunnel:
-`nginx/rehearsal-local.conf` listens on the server's `127.0.0.1:8088`, and `http://localhost:8082` is
-added to `CORS_ALLOWED_ORIGINS` (then `docker compose up -d backend`).
+**Real restore** (data loss or a new server). The decrypted dump contains every letter: keep it only as long as
+needed and delete it afterwards.
 ```bash
-ssh -N -L 8082:127.0.0.1:8088 ops@<vps-ip>     # then open http://localhost:8082
+# Mac: decrypt and copy to the server
+age -d -i ~/racvergitxari-backup.key -o /tmp/restore.dump ~/Backups/racvergitxari/<file>.dump.age
+scp /tmp/restore.dump ops@<vps-ip>:/tmp/ && rm -P /tmp/restore.dump
+# server, as ops
+cd /opt/racvergitxari
+sudo docker compose stop backend                       # site shows errors for API calls from here on
+sudo docker compose exec -T db psql -U untold -d postgres \
+  -c 'DROP DATABASE untold_things' -c 'CREATE DATABASE untold_things OWNER untold'
+sudo docker compose exec -T db pg_restore -U untold -d untold_things --no-owner --no-privileges --exit-on-error < /tmp/restore.dump
+shred -u /tmp/restore.dump
+sudo bash moderation-user.sh                           # grants are not restored; this re-creates them
+sudo docker compose start backend && curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/v1/products
 ```
-The frontend for this is built with an empty `REACT_APP_API_URL`, so it calls `/v1/...` on whatever host
-serves it; the same build works on the real domain.
+Letters submitted after that backup are lost, so take a fresh backup first if the database still works.
+Before restoring over a working database, consider restoring into a test container first (`restore-test.sh`).
 
-**Cutover** (~10–15 min without writes, at a quiet hour):
-1. AWS console: take a manual RDS snapshot. Contabo panel: take a VPS snapshot if your plan includes free ones.
-2. Stop the backend on EC2. From here on nothing can write to RDS.
-3. `copy --replace`. Every line must say `OK`; on any `MISMATCH` nothing is committed. Message counts
-   and max id must match RDS's final state.
-4. Check through the rehearsal tunnel: list, one post, a like, a submit.
-5. Take a backup (section 2, step 2) and copy it to the Mac.
-6. Remove the rehearsal pieces: `rm /etc/nginx/sites-enabled/rehearsal-local.conf`, drop
-   `http://localhost:8082` from `CORS_ALLOWED_ORIGINS`, `docker compose up -d backend`.
-7. Point DNS (`racvergitxari.ge`, `www`) at the VPS, issue the certificate (section 1, TLS).
-8. Submit a real message and see it in Postgres; next morning, check the nightly backup and copy it to the Mac.
+## 4. Deploys and rollback
 
-**Rollback** until step 8 is confirmed: start the EC2 backend again and revert DNS. RDS was never written to.
+A push to `main` deploys automatically (once `DEPLOY_ENABLED=true`, see CI keys):
 
-## 4. Everyday
+| Repo | CI does | Server checks | Automatic rollback |
+|---|---|---|---|
+| backend | `mvn verify` (incl. Postgres via Testcontainers) → image `ghcr.io/dadu400/untold-things-backend:<sha>` → `deploy <sha>` | new container must answer `/v1/products` within 90 s | to the previous container if it doesn't; CI then checks `https://racvergitxari.ge/v1/products` and runs `rollback` if that fails |
+| frontend | type check, tests, build → upload | every script/stylesheet `index.html` references must be in the upload, else nothing changes | CI checks the live site serves the new bundle; if not, `rollback` |
+
+Pull requests run the tests only. A failed run is in the repo's **Actions** tab.
+
+**Manual rollback** (ssh as `ops`; each switch takes seconds):
+```bash
+sudo -u deploy -H /opt/racvergitxari/deploy.sh status               # current and previous backend tag
+sudo -u deploy -H /opt/racvergitxari/deploy.sh rollback             # back to the previous backend
+sudo -u deploy -H /opt/racvergitxari/deploy.sh deploy <sha>         # any tag still on the server (or in GHCR*)
+sudo -u deploy -H /opt/racvergitxari/deploy-frontend.sh status      # current, previous, kept releases (5)
+sudo -u deploy -H /opt/racvergitxari/deploy-frontend.sh rollback    # back to the previous frontend
+sudo -u deploy -H /opt/racvergitxari/deploy-frontend.sh activate <sha>
+```
+\* The server keeps the current and previous backend images. Older ones must be pulled from GHCR, which
+needs a token: re-run that commit's workflow (Actions → backend → the run → Re-run jobs) instead.
+
+**Database migrations:** Flyway runs new `V*__*.sql` files when the backend starts. Rolling the backend back
+does **not** undo them, so keep migrations backward compatible (add nullable columns; never drop or rename
+in the same release that stops using them). Take a backup before deploying a migration (section 2).
+
+**Manual deploy without CI** (e.g. GitHub is down): build on the Mac and pipe it in the same way CI does,
+`tar -C build -cz . | ssh ops@<vps-ip> 'sudo -u deploy -H env SSH_ORIGINAL_COMMAND="frontend <sha>" /opt/racvergitxari/deploy-frontend.sh'`.
+Build the frontend with `REACT_APP_API_URL=` (empty: same origin).
+
+## 5. Moderation
+
+Letters arrive as **pending** (`message_status = 0`) and appear on the site only when approved.
+Moderate in DataGrip (or DBeaver) with the `moderator` login: it can read `untold_message` and change
+only `message_status`. It cannot edit or delete letters or touch any other table.
+
+DataGrip → new **PostgreSQL** data source:
+- **SSH/SSL** tab: Use SSH tunnel → host `<vps-ip>`, port 22, user `ops`, key pair `~/.ssh/id_ed25519`.
+- **General** tab: host `127.0.0.1`, port `5432`, database `untold_things`, user `moderator`, password from
+  `ssh -t ops@<vps-ip> 'cat ~/moderator-password.txt'` (DataGrip can save it in the macOS keychain).
+
+| `message_status` | meaning | on the site |
+|---|---|---|
+| `0` | pending | hidden; the author sees "under review" through their private link |
+| `1` | approved | public |
+| `2` | rejected | hidden; the author sees "rejected" |
+
+In the table editor change the value and press **Submit** (⌘↵), or run
+`UPDATE untold_message SET message_status = 1 WHERE id = 14940;`. Never delete letters: reject them (`2`).
+Pending letters: `SELECT id, message_to, message FROM untold_message WHERE message_status = 0 ORDER BY id;`
+
+Postgres listens only on the server's loopback (`127.0.0.1:5432`) and ufw allows only 22/80/443, so the
+database is reachable only through SSH. New password: `ssh -t ops@<vps-ip> 'sudo bash /opt/racvergitxari/moderation-user.sh --reset'`.
+For schema changes or emergencies use the owner login `untold` (password: `sudo grep ^POSTGRES_PASSWORD= /opt/racvergitxari/.env`).
+
+Private author links: a new letter gets a random token; only its SHA-256 is stored (`author_token_hash`).
+The author's link is `/post/<id>#k=<token>`. Unapproved letters are 404 for everyone else. Letters migrated
+from AWS have no token, so their authors see them only once approved.
+
+## 6. Everyday
 
 ```bash
 cd /opt/racvergitxari
 docker compose ps
 docker compose logs -f backend
-docker compose exec db psql -U untold untold_things
+sudo tail -f /var/log/nginx/access.log
+df -h / && free -m
 ```
-Manual backend rollback: `./deploy.sh deploy <older sha>` (images stay in GHCR).
-Frontend rollback: `ln -sfn /var/www/racvergitxari/releases/<sha> /var/www/racvergitxari/current`.
+The server installs security updates by itself and reboots at 00:30 UTC (04:30 Tbilisi) when needed;
+containers come back on their own (`restart: unless-stopped`). Contabo panel: reboot or VNC console if SSH is gone.
+
+## 7. History: the AWS migration (2026-12-14)
+
+Moved from AWS (Amplify + CloudFront frontend, Spring Boot on EC2, SQL Server Express on RDS, eu-central-1)
+to this VPS. The final copy was made with `scripts/migrate_mssql_to_pg.py copy --replace` after the EC2
+backend was stopped: 9,467 letters, max id 14,923, row checksums equal. `CUTOVER.md` is the plan and record.
+The rehearsal-only nginx site was removed after the cutover.
+
+AWS teardown (each step only with explicit approval): see the decommission plan in `CUTOVER.md`.
+Once RDS is deleted, `scripts/migrate_mssql_to_pg.py` and `scripts/inspect_rds.sql` are history only.
