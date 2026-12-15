@@ -51,7 +51,7 @@ jobs:
 
   deploy:
     needs: image
-    # Off until the VPS exists: set repository variable DEPLOY_ENABLED=true to turn it on.
+    # Off until repository variable DEPLOY_ENABLED=true is set.
     if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: production
@@ -70,4 +70,16 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           # The server's authorized_keys forces deploy.sh; the token goes over stdin, not the command line.
+          # deploy.sh health-checks the new container and restores the previous one if it fails.
           printf '%s' "$GHCR_TOKEN" | ssh -o BatchMode=yes "deploy@${HOST}" "deploy ${GITHUB_SHA}"
+      - name: Check the public API, roll back if it is down
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+        run: |
+          for _ in 1 2 3 4 5; do
+            curl -fsS -o /dev/null https://racvergitxari.ge/v1/products && { echo "API up"; exit 0; }
+            sleep 3
+          done
+          echo "public API is down after the deploy; rolling back" >&2
+          ssh -o BatchMode=yes "deploy@${HOST}" rollback
+          exit 1

@@ -34,7 +34,7 @@ docker run -d --name restore-test -e POSTGRES_PASSWORD=restore postgres:17-alpin
 until docker exec restore-test pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
 sleep 2
 docker cp -q "$work/backup.dump" restore-test:/tmp/backup.dump
-docker exec restore-test pg_restore -U postgres -d postgres --no-owner --exit-on-error /tmp/backup.dump
+docker exec restore-test pg_restore -U postgres -d postgres --no-owner --no-privileges --exit-on-error /tmp/backup.dump
 docker exec restore-test psql -U postgres -d postgres -c "
   SELECT 'untold_message' AS t, count(*), max(id) FROM untold_message
   UNION ALL SELECT 'product', count(*), max(id) FROM product
