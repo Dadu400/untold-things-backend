@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Creates (or updates) the "moderator" database login used from DataGrip for letter moderation.
-# It can read untold_message and change only its message_status column; nothing else.
+# It can read untold_message and change only its message_status and
+# new_year_edition columns; nothing else. Needs the V3 schema, so deploy the backend first.
 #   sudo bash /opt/racvergitxari/moderation-user.sh           # create; keeps an existing password
 #   sudo bash /opt/racvergitxari/moderation-user.sh --reset   # new password
 # Re-run after restoring a backup into a fresh database: restores skip privileges.
@@ -32,7 +33,7 @@ REVOKE CREATE ON SCHEMA public FROM moderator;
 GRANT CONNECT ON DATABASE "$db" TO moderator;
 GRANT USAGE ON SCHEMA public TO moderator;
 GRANT SELECT ON untold_message TO moderator;
-GRANT UPDATE (message_status) ON untold_message TO moderator;
+GRANT UPDATE (message_status, new_year_edition) ON untold_message TO moderator;
 SQL
 } | psql -v pw="$password" -f -
 
@@ -43,13 +44,14 @@ if [[ -n "$password" ]]; then
   echo "moderator password written to $pwfile (readable by ops only)"
 fi
 
-# Prove the limits: it can read and change a status, and nothing else.
+# Prove the limits: it can read, change a status or the New Year choice, and nothing else.
 check() { local r; r=$(docker compose exec -T -e PGPASSWORD="$(cat "$pwfile")" db \
   psql -h 127.0.0.1 -U moderator -d "$db" -qAt -c "$1" >/dev/null 2>&1 && echo allowed || echo denied); \
   printf '  %-48s %s\n' "$2" "$r"; [[ "$r" == "$3" ]]; }
 echo "moderator checks:"
 check "SELECT count(*) FROM untold_message" "read letters" allowed
 check "BEGIN; UPDATE untold_message SET message_status = message_status WHERE id = (SELECT max(id) FROM untold_message); ROLLBACK;" "change message_status (rolled back)" allowed
+check "BEGIN; UPDATE untold_message SET new_year_edition = true WHERE false; ROLLBACK;" "change new_year_edition" allowed
 check "BEGIN; UPDATE untold_message SET message = message WHERE false; ROLLBACK;" "change letter text" denied
 check "BEGIN; DELETE FROM untold_message WHERE false; ROLLBACK;" "delete letters" denied
 check "BEGIN; INSERT INTO untold_message (id) VALUES (-1); ROLLBACK;" "insert letters" denied

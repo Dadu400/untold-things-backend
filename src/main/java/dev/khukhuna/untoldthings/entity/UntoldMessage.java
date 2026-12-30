@@ -25,6 +25,12 @@ public class UntoldMessage {
     @JsonIgnore
     @Column(name = "author_token_hash", length = 64)
     private String authorTokenHash;
+    /**
+     * Moderator's New Year Edition choice; null means automatic. Read-only here: it is set in the
+     * database, and a like saved at the same moment must not write an old value back.
+     */
+    @Column(name = "new_year_edition", insertable = false, updatable = false)
+    private Boolean newYearEdition;
 
     public enum MessageStatus {
         PENDING,
@@ -100,6 +106,10 @@ public class UntoldMessage {
 
     public void setMessageStatus(MessageStatus messageStatus) {
         this.messageStatus = messageStatus;
+    }
+
+    public Boolean getNewYearEdition() {
+        return this.newYearEdition;
     }
 
     public String getAuthorTokenHash() {
