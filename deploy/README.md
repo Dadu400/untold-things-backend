@@ -295,7 +295,7 @@ Build the frontend with `REACT_APP_API_URL=` (empty: same origin).
 
 Letters arrive as **pending** (`message_status = 0`) and appear on the site only when approved.
 Moderate in DataGrip (or DBeaver) with the `moderator` login: it can read `untold_message` and change
-only `message_status`. It cannot edit or delete letters or touch any other table.
+only `message_status` and `new_year_edition`. It cannot edit or delete letters or touch any other table.
 
 DataGrip → new **PostgreSQL** data source:
 - **SSH/SSL** tab: Use SSH tunnel → host `<vps-ip>`, port 22, user `ops`, key pair `~/.ssh/id_ed25519`.
@@ -311,6 +311,18 @@ DataGrip → new **PostgreSQL** data source:
 In the table editor change the value and press **Submit** (⌘↵), or run
 `UPDATE untold_message SET message_status = 1 WHERE id = 14940;`. Never delete letters: reject them (`2`).
 Pending letters: `SELECT id, message_to, message FROM untold_message WHERE message_status = 0 ORDER BY id;`
+
+**New Year Edition** is the `new_year_edition` column, edited the same way:
+
+| `new_year_edition` | the letter |
+|---|---|
+| empty (`NULL`) | automatic: New Year design if its text mentions New Year |
+| `true` | always gets the New Year design |
+| `false` | never gets it |
+
+To go back to automatic, set the cell to NULL (in DataGrip: right-click → Set NULL). The first time, after the
+backend with migration V3 is live, copy the new `moderation-user.sh` to `/opt/racvergitxari/` (Step 9) and run
+`sudo bash /opt/racvergitxari/moderation-user.sh` once so the `moderator` login may change this column.
 
 Postgres listens only on the server's loopback (`127.0.0.1:5432`) and ufw allows only 22/80/443, so the
 database is reachable only through SSH. New password: `ssh -t ops@<vps-ip> 'sudo bash /opt/racvergitxari/moderation-user.sh --reset'`.

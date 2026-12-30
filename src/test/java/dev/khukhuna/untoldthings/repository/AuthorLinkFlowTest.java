@@ -103,6 +103,34 @@ class AuthorLinkFlowTest {
                 .hasMessageContaining("untold_message_author_token_hash_format");
     }
 
+    @Test
+    void newYearEditionIsSetByTheModeratorAndSurvivesLikes() throws Exception {
+        jdbc.update("INSERT INTO untold_message (id, message_to, message, \"timestamp\", likes, shares, message_status) VALUES (910, 'Nini', 'hi', 1, 0, 0, 1)");
+        assertThat(newYearEdition(910).isNull()).isTrue();
+
+        for (boolean choice : List.of(true, false)) {
+            jdbc.update("UPDATE untold_message SET new_year_edition = ? WHERE id = 910", choice);
+            mvc.perform(post("/v1/messages/910/like")).andExpect(status().isOk());
+            assertThat(newYearEdition(910).isBoolean()).isTrue();
+            assertThat(newYearEdition(910).asBoolean()).isEqualTo(choice);
+        }
+
+        String list = mvc.perform(get("/v1/messages")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(json.readTree(list).at("/messages/0/newYearEdition").isBoolean()).isTrue();
+
+        // A like that loaded the letter before the moderator's change must not undo it.
+        var stale = messages.findById(910L).orElseThrow();
+        jdbc.update("UPDATE untold_message SET new_year_edition = true WHERE id = 910");
+        stale.setLikes(50);
+        messages.save(stale);
+        assertThat(newYearEdition(910).asBoolean()).isTrue();
+    }
+
+    private JsonNode newYearEdition(long id) throws Exception {
+        String body = mvc.perform(get("/v1/messages/" + id)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return json.readTree(body).at("/message/newYearEdition");
+    }
+
     private List<Long> publicIds(String query) throws Exception {
         String body = mvc.perform(get("/v1/messages").param("query", query).param("size", "100"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
